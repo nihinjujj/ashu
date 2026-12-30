@@ -1,0 +1,65 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Live Binance Order Flow</title>
+<style>body{margin:0;background:#0b0e11;color:#eaecef;font-family:Arial}header{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:10px;background:#12161c}button,select{background:#1e2329;color:#fff;border:1px solid #333;padding:8px 12px;border-radius:6px;cursor:pointer}button.on{background:#f0b90b;color:#000;font-weight:bold}#live{padding:6px 10px;border-radius:20px;background:#f6465d;font-weight:bold}#live.on{background:#0ecb81;color:#000}#price{font-size:28px;font-weight:bold}.grid{display:grid;grid-template-columns:1fr 320px;gap:10px;padding:10px}@media(max-width:800px){.grid{grid-template-columns:1fr}}.card{background:#12161c;border:1px solid #222;border-radius:10px;padding:10px}canvas{width:100%;height:420px;display:block;background:#0b0e11}#delta{height:160px}table{width:100%;border-collapse:collapse}td{padding:7px;border-bottom:1px solid #222}.g{color:#0ecb81}.r{color:#f6465d}.y{color:#f0b90b}#tape,#foot{font:13px monospace;max-height:260px;overflow:auto;line-height:1.6}</style></head><body>
+<header><b>ORDER FLOW</b><span id="live">OFFLINE</span><span id="price">--</span><span id="chg"></span>
+<span id="syms"></span><select id="tf"><option>1m</option><option>5m</option><option selected>15m</option><option>1h</option></select>
+<span id="tps">0 trades/sec</span></header>
+<div class="grid"><div><div class="card"><canvas id="chart" width="1000" height="420"></canvas><canvas id="delta" width="1000" height="160"></canvas>
+<p><span class="g">Green delta = buyers aggressive</span> | <span class="r">Red delta = sellers aggressive</span> | <span class="y">Yellow = CVD</span><br>Price up + CVD up = healthy. Price up + CVD down = fake move.</p></div></div>
+<div><div class="card"><h3>ORDER FLOW TABLE</h3><table>
+<tr><td>Buy Vol</td><td id="buy" class="g">0</td></tr><tr><td>Sell Vol</td><td id="sell" class="r">0</td></tr>
+<tr><td>Delta</td><td id="d">0</td></tr><tr><td>Delta %</td><td id="dp">0%</td></tr>
+<tr><td>CVD</td><td id="cvd" class="y">0</td></tr><tr><td>Trades</td><td id="tr">0</td></tr>
+<tr><td>Signal</td><td id="sig">WAIT</td></tr></table></div>
+<div class="card"><h3>FOOTPRINT Bid x Ask</h3><div id="foot">Waiting...</div></div>
+<div class="card"><h3>LIVE TAPE / WHALE</h3><div id="tape"></div></div></div></div>
+<script>
+let sym='BTCUSDT',tf='15m',ws,klines=[],buy=0,sell=0,cvd=0,trades=0,foot={},tape=[],lastSec=0,secCount=0;
+const syms=['BTCUSDT','ETHUSDT','SOLUSDT','1000PEPEUSDT','ETCUSDT'];
+syms.forEach(s=>{let b=document.createElement('button');b.textContent=s.replace('USDT','');if(s==sym)b.className='on';b.onclick=()=>{sym=s;document.querySelectorAll('#syms button').forEach(x=>x.classList.remove('on'));b.classList.add('on');start()};document.getElementById('syms').appendChild(b)});
+document.getElementById('tf').onchange=e=>{tf=e.target.value;start()};
+function fmt(n){return Math.abs(n)>=1000?n.toLocaleString(undefined,{maximumFractionDigits:2}):n.toFixed(4)}
+async function load(){try{let r=await fetch(`https://api.binance.com/api/v3/klines?symbol=${sym}&interval=${tf}&limit=80`);let j=await r.json();klines=j.map(k=>({o:+k[1],h:+k[2],l:+k[3],c:+k[4],v:+k[5],d:0}));}catch(e){} draw()}
+function start(){buy=sell=cvd=trades=0;foot={};tape=[];if(ws)ws.close();load();
+ws=new WebSocket(`wss://stream.binance.com:9443/ws/${sym.toLowerCase()}@aggTrade/${sym.toLowerCase()}@kline_${tf}`);
+ws.onopen=()=>{live.textContent='● LIVE';live.className='on'};
+ws.onclose=()=>{live.textContent='OFFLINE';live.className='';setTimeout(()=>{if(ws.readyState>1)start()},3000)};
+ws.onmessage=e=>{let m=JSON.parse(e.data);
+if(m.e=='aggTrade'){let p=+m.p,q=+m.q,isSell=m.m;trades++;secCount++;
+if(isSell)sell+=q;else buy+=q;cvd+=isSell?-q:q;
+let step=p>1000?10:p>100?1:p>1?0.01:0.00001;let lvl=(Math.round(p/step)*step).toFixed(step<0.001?5:2);
+foot[lvl]=foot[lvl]||{b:0,s:0};isSell?foot[lvl].s+=q:foot[lvl].b+=q;
+if(p*q>20000){tape.unshift(`<div class="${isSell?'r':'g'}">${isSell?'SELL':'BUY'} ${fmt(p)} x ${fmt(q)} $${fmt(p*q)} ${p*q>100000?'🐋':''}</div>`);tape=tape.slice(0,30)}
+price.textContent=fmt(p);price.className=isSell?'r':'g';
+if(klines.length){let k=klines[klines.length-1];k.c=p;k.h=Math.max(k.h,p);k.l=Math.min(k.l,p);k.d=buy-sell}
+}
+if(m.e=='kline'){let k=m.k;let c={o:+k.o,h:+k.h,l:+k.l,c:+k.c,v:+k.v,d:buy-sell};
+if(klines.length)klines[klines.length-1]=c;else klines.push(c);
+if(k.x){klines.push({...c,d:0});buy=sell=trades=0;foot={}}
+chg.textContent=((k.c-k.o)/k.o*100).toFixed(2)+'%';chg.className=k.c>=k.o?'g':'r'}
+update();draw()};
+}
+function update(){let d=buy-sell,tot=buy+sell,dp=tot?d/tot*100:0;
+buyEl=document.getElementById('buy');buyEl.textContent=fmt(buy);document.getElementById('sell').textContent=fmt(sell);
+let de=document.getElementById('d');de.textContent=fmt(d);de.className=d>=0?'g':'r';
+document.getElementById('dp').textContent=dp.toFixed(1)+'%';document.getElementById('cvd').textContent=fmt(cvd);
+document.getElementById('tr').textContent=trades;
+let sig=document.getElementById('sig');sig.textContent=dp>60?'STRONG BUY':dp<-60?'STRONG SELL':d>0?'Buyers':'Sellers';sig.className=d>=0?'g':'r';
+document.getElementById('tape').innerHTML=tape.join('');
+let rows=Object.keys(foot).sort((a,b)=>b-a).slice(0,15).map(p=>{let f=foot[p];return `<div><span class="r">${fmt(f.s)}</span> x <span class="g">${fmt(f.b)}</span> &nbsp; ${p}</div>`});
+document.getElementById('foot').innerHTML=rows.join('')||'Waiting...';
+let now=Date.now();if(now-lastSec>1000){document.getElementById('tps').textContent=secCount+' trades/sec';secCount=0;lastSec=now}}
+function draw(){let c=document.getElementById('chart'),x=c.getContext('2d');x.clearRect(0,0,1000,420);
+x.strokeStyle='#222';for(let i=0;i<10;i++){x.beginPath();x.moveTo(0,i*42);x.lineTo(1000,i*42);x.stroke()}
+if(!klines.length){x.fillStyle='#fff';x.font='24px Arial';x.fillText('Waiting for Binance... If OFFLINE, open this file outside chat / on Netlify',40,200);return}
+let hi=Math.max(...klines.map(k=>k.h)),lo=Math.min(...klines.map(k=>k.l)),w=1000/klines.length;
+klines.forEach((k,i)=>{let y=p=>400-(p-lo)/(hi-lo)*380;x.strokeStyle=x.fillStyle=k.c>=k.o?'#0ecb81':'#f6465d';
+x.beginPath();x.moveTo(i*w+w/2,y(k.h));x.lineTo(i*w+w/2,y(k.l));x.stroke();
+x.fillRect(i*w+1,y(Math.max(k.o,k.c)),w-2,Math.max(2,Math.abs(y(k.o)-y(k.c))))});
+let dc=document.getElementById('delta'),d=dc.getContext('2d');d.clearRect(0,0,1000,160);
+let max=Math.max(1,...klines.map(k=>Math.abs(k.d||0)));
+klines.forEach((k,i)=>{d.fillStyle=(k.d||0)>=0?'#0ecb81':'#f6465d';let h=(k.d||0)/max*70;d.fillRect(i*w+1,80-h,w-2,h)});
+d.strokeStyle='#f0b90b';d.lineWidth=2;d.beginPath();let run=0;
+klines.forEach((k,i)=>{run+=k.d||0;let y=80-run/(max*5)*70;y=Math.max(5,Math.min(155,y));i?d.lineTo(i*w+w/2,y):d.moveTo(i*w+w/2,y)});d.stroke();
+d.fillStyle='#fff';d.font='16px Arial';d.fillText('DELTA + CVD',10,20)}
+start();setInterval(draw,1000);
+</script></body></html>
